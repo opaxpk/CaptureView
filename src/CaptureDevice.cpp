@@ -206,7 +206,7 @@ HRESULT CaptureDevice::Open(IMFActivate* activation) {
         UINT32 rawStride = 0;
         if (SUCCEEDED(hr)) {
             const HRESULT strideResult =
-                MFGetAttributeUINT32(actualType, MF_MT_DEFAULT_STRIDE, &rawStride);
+                actualType->GetUINT32(MF_MT_DEFAULT_STRIDE, &rawStride);
             if (SUCCEEDED(strideResult)) {
                 stride_ = static_cast<LONG>(rawStride);
             } else if (strideResult == MF_E_ATTRIBUTENOTFOUND) {
