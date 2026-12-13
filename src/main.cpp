@@ -13,9 +13,12 @@
 
 namespace {
 constexpr wchar_t kClassName[] = L"CaptureViewWindow";
+constexpr UINT kFrameAvailableMessage = WM_APP + 1;
 CaptureDevice g_capture;
 Renderer g_renderer;
 std::atomic_bool g_running{true};
+std::atomic_bool g_frameMessagePending{false};
+std::wstring g_deviceName;
 bool g_fullscreen = false;
 WINDOWPLACEMENT g_previousPlacement{sizeof(WINDOWPLACEMENT)};
 
@@ -84,12 +87,25 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC hdc = BeginPaint(hwnd, &ps);
-        UINT32 w = 0, h = 0;
-        auto frame = g_capture.CopyLatestFrame(w, h);
-        g_renderer.Paint(hwnd, hdc, frame, w, h);
+        const auto frame = g_capture.GetLatestFrame();
+        std::wostringstream diagnostics;
+        diagnostics << g_deviceName << L"\n";
+        if (frame) {
+            diagnostics << frame->width << L"x" << frame->height << L" | "
+                        << std::fixed << std::setprecision(1)
+                        << g_capture.GetFramesPerSecond() << L" FPS | ";
+        } else {
+            diagnostics << L"Waiting for video | ";
+        }
+        diagnostics << g_capture.GetSelectedFormat() << L" -> RGB32";
+        g_renderer.Paint(hwnd, hdc, frame.get(), diagnostics.str());
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case kFrameAvailableMessage:
+        g_frameMessagePending.store(false, std::memory_order_release);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
     case WM_ERASEBKGND: return 1;
     case WM_DESTROY:
         g_running = false;
@@ -141,6 +157,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         hr = g_capture.Open(device.activation);
         if (SUCCEEDED(hr)) {
             opened = true;
+            g_deviceName = device.name;
             break;
         }
         lastError = hr;
@@ -176,8 +193,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
     std::thread captureThread([&] {
         while (g_running && g_capture.IsOpen()) {
-            if (FAILED(g_capture.ReadFrame())) Sleep(2);
-            if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+            bool frameUpdated = false;
+            const HRESULT readResult = g_capture.ReadFrame(frameUpdated);
+            if (FAILED(readResult) || !frameUpdated) Sleep(1);
+            if (frameUpdated && g_running &&
+                !g_frameMessagePending.exchange(true, std::memory_order_acq_rel)) {
+                if (!PostMessageW(hwnd, kFrameAvailableMessage, 0, 0)) {
+                    g_frameMessagePending.store(false, std::memory_order_release);
+                }
+            }
         }
     });
 

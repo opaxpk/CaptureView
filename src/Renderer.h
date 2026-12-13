@@ -1,8 +1,10 @@
 #pragma once
+#include "CaptureDevice.h"
 #include <windows.h>
-#include <vector>
+#include <string>
 
 class Renderer {
 public:
-    void Paint(HWND hwnd, HDC hdc, const std::vector<BYTE>& pixels, UINT32 width, UINT32 height);
+    void Paint(HWND hwnd, HDC hdc, const CaptureFrame* frame,
+               const std::wstring& diagnostics);
 };

@@ -20,11 +20,12 @@
 | Media Foundation device enumeration | Implemented |
 | Basic video preview | Implemented (CPU bitmap presentation) |
 | Fullscreen toggle (F11) | Implemented |
-| Device selection | Tries detected cameras in order; selector planned |
+| Device selection | Tries detected cameras in order and selects the best advertised mode up to 1080p60 |
+| Capture diagnostics | Shows device name, captured resolution, measured FPS, and native format |
 | GPU-accelerated presentation | Planned |
 | Audio monitoring | Planned |
 | Automatic reconnect | Planned |
-| FPS / dropped-frame diagnostics | Planned |
+| Dropped-frame diagnostics | Planned |
 
 The initial preview uses a straightforward Windows bitmap blit. It is intentionally a bring-up milestone, not yet the final low-latency renderer. The next performance milestone is a Direct3D 11 presentation path.
 
@@ -57,7 +58,7 @@ Alternatively, open the folder in Visual Studio and let it configure the CMake p
 1. Connect the HDMI capture device to the PC.
 2. Connect the source device to HDMI IN on the capture card.
 3. Launch `CaptureView.exe`.
-4. CaptureView tries detected Media Foundation video devices in order and opens the first one it can use.
+4. CaptureView tries detected Media Foundation video devices in order, chooses an advertised mode up to 1920x1080 at 60 FPS, and displays the selected format and measured frame rate over the preview.
 5. Press **F11** to toggle fullscreen; press **Esc** to leave fullscreen.
 
 Some consoles and apps use HDCP-protected output. CaptureView cannot bypass HDCP; disable protected playback where permitted or use an unprotected source.
@@ -74,7 +75,8 @@ Some consoles and apps use HDCP-protected output. CaptureView cannot bypass HDCP
 ### 0.2 — Low-latency video
 - [ ] Direct3D 11 texture presentation
 - [ ] Configurable capture format and frame rate
-- [ ] Frame timing and dropped-frame counters
+- [x] Measured FPS overlay
+- [ ] Dropped-frame counters
 - [ ] Buffering controls
 
 ### 0.3 — Audio and reliability
