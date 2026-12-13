@@ -8,6 +8,7 @@
 struct CaptureDeviceInfo {
     IMFActivate* activation = nullptr;
     std::wstring name;
+    std::wstring symbolicLink;
     CaptureDeviceInfo() = default;
     CaptureDeviceInfo(const CaptureDeviceInfo&) = delete;
     CaptureDeviceInfo& operator=(const CaptureDeviceInfo&) = delete;

@@ -1,6 +1,6 @@
 
 {
-    "version": 6,
+    "version": 5,
     "configurePresets": [
         {
             "name": "windows-x64",
@@ -15,6 +15,11 @@
             "name": "release",
             "configurePreset": "windows-x64",
             "configuration": "Release"
+        },
+        {
+            "name": "debug",
+            "configurePreset": "windows-x64",
+            "configuration": "Debug"
         }
     ]
 }

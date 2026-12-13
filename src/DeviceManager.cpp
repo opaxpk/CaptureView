@@ -3,13 +3,16 @@
 #include <utility>
 
 CaptureDeviceInfo::CaptureDeviceInfo(CaptureDeviceInfo&& other) noexcept
-    : activation(std::exchange(other.activation, nullptr)), name(std::move(other.name)) {}
+    : activation(std::exchange(other.activation, nullptr)),
+      name(std::move(other.name)),
+      symbolicLink(std::move(other.symbolicLink)) {}
 
 CaptureDeviceInfo& CaptureDeviceInfo::operator=(CaptureDeviceInfo&& other) noexcept {
     if (this != &other) {
         if (activation) activation->Release();
         activation = std::exchange(other.activation, nullptr);
         name = std::move(other.name);
+        symbolicLink = std::move(other.symbolicLink);
     }
     return *this;
 }
@@ -46,6 +49,14 @@ HRESULT EnumerateCaptureDevices(std::vector<CaptureDeviceInfo>& devices) {
             item.activation = activations[i];
             item.activation->AddRef();
             item.name = std::move(name);
+            WCHAR* symbolicLink = nullptr;
+            UINT32 symbolicLinkLength = 0;
+            if (SUCCEEDED(activations[i]->GetAllocatedString(
+                    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                    &symbolicLink, &symbolicLinkLength))) {
+                item.symbolicLink.assign(symbolicLink, symbolicLinkLength);
+                CoTaskMemFree(symbolicLink);
+            }
             devices.push_back(std::move(item));
             activations[i]->Release();
         }

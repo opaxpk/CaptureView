@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iomanip>
 #include <sstream>
+#include <utility>
 
 namespace {
 int FormatQuality(const GUID& subtype) {
@@ -50,11 +51,58 @@ std::wstring FormatName(const GUID& subtype) {
     }
     return fourcc;
 }
+
+std::wstring DescribeColorMetadata(IMFMediaType* type) {
+    UINT32 matrix = 0, range = 0, primaries = 0, transfer = 0;
+    std::wostringstream result;
+    if (SUCCEEDED(type->GetUINT32(MF_MT_YUV_MATRIX, &matrix))) {
+        switch (matrix) {
+        case 1: result << L"Matrix BT.709"; break;
+        case 2: result << L"Matrix BT.601"; break;
+        case 3: result << L"Matrix SMPTE 240M"; break;
+        case 4: result << L"Matrix BT.2020-10"; break;
+        case 5: result << L"Matrix BT.2020-12"; break;
+        default: result << L"Matrix code " << matrix; break;
+        }
+    } else {
+        result << L"Matrix N/D";
+    }
+    if (SUCCEEDED(type->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range))) {
+        switch (range) {
+        case 1: result << L" | Range Full (0-255)"; break;
+        case 2: result << L" | Range Limited (16-235)"; break;
+        case 3: result << L" | Range 48-208"; break;
+        case 4: result << L" | Range 64-127"; break;
+        default: result << L" | Range code " << range; break;
+        }
+    } else {
+        result << L" | Range N/D";
+    }
+    if (SUCCEEDED(type->GetUINT32(MF_MT_VIDEO_PRIMARIES, &primaries))) {
+        result << L" | Primaries " << primaries;
+    } else {
+        result << L" | Primaries N/D";
+    }
+    if (SUCCEEDED(type->GetUINT32(MF_MT_TRANSFER_FUNCTION, &transfer))) {
+        result << L" | Transfer " << transfer;
+    } else {
+        result << L" | Transfer N/D";
+    }
+    return result.str();
+}
 }
 
 CaptureDevice::~CaptureDevice() { Close(); }
 
-HRESULT CaptureDevice::Open(IMFActivate* activation) {
+HRESULT CaptureDevice::CreateReaderStream(IStream** stream) {
+    if (!stream) return E_POINTER;
+    *stream = nullptr;
+    if (!reader_) return MF_E_NOT_INITIALIZED;
+    return CoMarshalInterThreadInterfaceInStream(
+        IID_IMFSourceReader, reader_, stream);
+}
+
+HRESULT CaptureDevice::Open(IMFActivate* activation, const CaptureMode* requestedMode) {
     Close();
     if (!activation) return E_INVALIDARG;
 
@@ -70,11 +118,9 @@ HRESULT CaptureDevice::Open(IMFActivate* activation) {
         return hr;
     }
 
-    IMFMediaType* bestType = nullptr;
     GUID bestSubtype{};
     UINT32 bestWidth = 0, bestHeight = 0, bestRateNumerator = 0, bestRateDenominator = 0;
-    UINT64 bestPixels = 0;
-    int bestQuality = 0;
+    std::vector<CaptureMode> availableModes;
 
     for (DWORD index = 0;; ++index) {
         IMFMediaType* nativeType = nullptr;
@@ -86,7 +132,6 @@ HRESULT CaptureDevice::Open(IMFActivate* activation) {
         }
         if (FAILED(hr)) {
             if (nativeType) nativeType->Release();
-            if (bestType) bestType->Release();
             Close();
             return hr;
         }
@@ -101,50 +146,106 @@ HRESULT CaptureDevice::Open(IMFActivate* activation) {
             SUCCEEDED(MFGetAttributeSize(nativeType, MF_MT_FRAME_SIZE, &width, &height)) &&
             SUCCEEDED(MFGetAttributeRatio(nativeType, MF_MT_FRAME_RATE,
                                           &rateNumerator, &rateDenominator)) &&
-            width > 0 && height > 0 && rateNumerator > 0 && rateDenominator > 0 &&
-            width <= 1920 && height <= 1080 &&
-            static_cast<UINT64>(rateNumerator) <=
-                static_cast<UINT64>(60) * rateDenominator;
+            width > 0 && height > 0 && rateNumerator > 0 && rateDenominator > 0;
 
         if (valid) {
-            const UINT64 pixels = static_cast<UINT64>(width) * height;
-            const int quality = FormatQuality(subtype);
-            const UINT64 comparedRate =
-                static_cast<UINT64>(rateNumerator) * bestRateDenominator;
-            const UINT64 currentBestRate =
-                static_cast<UINT64>(bestRateNumerator) * rateDenominator;
-            const bool better = !bestType || pixels > bestPixels ||
-                (pixels == bestPixels && (comparedRate > currentBestRate ||
-                 (comparedRate == currentBestRate && quality < bestQuality)));
-
-            if (better) {
-                if (bestType) bestType->Release();
-                bestType = nativeType;
-                nativeType = nullptr;
-                bestSubtype = subtype;
-                bestWidth = width;
-                bestHeight = height;
-                bestRateNumerator = rateNumerator;
-                bestRateDenominator = rateDenominator;
-                bestPixels = pixels;
-                bestQuality = quality;
-            }
+            availableModes.push_back({
+                width, height, rateNumerator, rateDenominator, subtype,
+                FormatName(subtype), index});
         }
         if (nativeType) nativeType->Release();
     }
 
-    if (!bestType) {
-        Close();
-        return MF_E_INVALIDMEDIATYPE;
+    std::wstring selectedColorDescription = L"Matrix N/D | Range N/D | Primaries N/D | Transfer N/D";
+    std::vector<CaptureMode> candidates;
+    for (const auto& mode : availableModes) {
+        const bool matchesRequested = requestedMode &&
+            mode.width == requestedMode->width &&
+            mode.height == requestedMode->height &&
+            mode.frameRateNumerator == requestedMode->frameRateNumerator &&
+            mode.frameRateDenominator == requestedMode->frameRateDenominator &&
+            IsEqualGUID(mode.subtype, requestedMode->subtype);
+        const bool eligible = requestedMode
+            ? matchesRequested
+            : mode.width <= 1920 && mode.height <= 1080 &&
+                  static_cast<UINT64>(mode.frameRateNumerator) <=
+                      static_cast<UINT64>(60) * mode.frameRateDenominator;
+        if (eligible) candidates.push_back(mode);
     }
 
-    hr = reader_->SetCurrentMediaType(
-        MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, bestType);
-    bestType->Release();
-    if (FAILED(hr)) {
-        Close();
-        return hr;
+    std::stable_sort(candidates.begin(), candidates.end(),
+        [](const CaptureMode& left, const CaptureMode& right) {
+            const UINT64 leftPixels = static_cast<UINT64>(left.width) * left.height;
+            const UINT64 rightPixels = static_cast<UINT64>(right.width) * right.height;
+            if (leftPixels != rightPixels) return leftPixels > rightPixels;
+            const UINT64 leftRate =
+                static_cast<UINT64>(left.frameRateNumerator) * right.frameRateDenominator;
+            const UINT64 rightRate =
+                static_cast<UINT64>(right.frameRateNumerator) * left.frameRateDenominator;
+            if (leftRate != rightRate) return leftRate > rightRate;
+            return FormatQuality(left.subtype) < FormatQuality(right.subtype);
+        });
+
+    IMFMediaType* negotiatedNativeType = nullptr;
+    HRESULT lastModeError = MF_E_INVALIDMEDIATYPE;
+    for (const auto& mode : candidates) {
+        IMFMediaType* candidateType = nullptr;
+        hr = reader_->GetNativeMediaType(
+            MF_SOURCE_READER_FIRST_VIDEO_STREAM, mode.nativeTypeIndex, &candidateType);
+        if (SUCCEEDED(hr)) {
+            hr = reader_->SetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, candidateType);
+        }
+        if (candidateType) candidateType->Release();
+        if (FAILED(hr)) {
+            lastModeError = hr;
+            continue;
+        }
+
+        hr = reader_->GetCurrentMediaType(
+            MF_SOURCE_READER_FIRST_VIDEO_STREAM, &negotiatedNativeType);
+        if (SUCCEEDED(hr)) {
+            GUID actualSubtype{};
+            UINT32 actualWidth = 0, actualHeight = 0;
+            UINT32 actualRateNumerator = 0, actualRateDenominator = 0;
+            hr = negotiatedNativeType->GetGUID(MF_MT_SUBTYPE, &actualSubtype);
+            if (SUCCEEDED(hr)) {
+                hr = MFGetAttributeSize(
+                    negotiatedNativeType, MF_MT_FRAME_SIZE, &actualWidth, &actualHeight);
+            }
+            if (SUCCEEDED(hr)) {
+                hr = MFGetAttributeRatio(negotiatedNativeType, MF_MT_FRAME_RATE,
+                                         &actualRateNumerator, &actualRateDenominator);
+            }
+            if (SUCCEEDED(hr) &&
+                (!IsEqualGUID(actualSubtype, mode.subtype) ||
+                 actualWidth != mode.width || actualHeight != mode.height ||
+                 static_cast<UINT64>(actualRateNumerator) * mode.frameRateDenominator !=
+                     static_cast<UINT64>(mode.frameRateNumerator) * actualRateDenominator)) {
+                hr = MF_E_INVALIDMEDIATYPE;
+            }
+        }
+        if (SUCCEEDED(hr)) {
+            selectedColorDescription = DescribeColorMetadata(negotiatedNativeType);
+            bestSubtype = mode.subtype;
+            bestWidth = mode.width;
+            bestHeight = mode.height;
+            bestRateNumerator = mode.frameRateNumerator;
+            bestRateDenominator = mode.frameRateDenominator;
+            lastModeError = S_OK;
+            break;
+        }
+        if (negotiatedNativeType) {
+            negotiatedNativeType->Release();
+            negotiatedNativeType = nullptr;
+        }
+        lastModeError = hr;
     }
+    if (FAILED(lastModeError)) {
+        Close();
+        return lastModeError;
+    }
+    if (negotiatedNativeType) negotiatedNativeType->Release();
 
     IMFMediaType* outputType = nullptr;
     hr = MFCreateMediaType(&outputType);
@@ -190,7 +291,16 @@ HRESULT CaptureDevice::Open(IMFActivate* activation) {
     IMFMediaType* actualType = nullptr;
     hr = reader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &actualType);
     if (SUCCEEDED(hr)) {
+        GUID actualSubtype{};
+        hr = actualType->GetGUID(MF_MT_SUBTYPE, &actualSubtype);
+        if (SUCCEEDED(hr) && !IsEqualGUID(actualSubtype, MFVideoFormat_RGB32)) {
+            hr = MF_E_INVALIDMEDIATYPE;
+        }
+    }
+    if (SUCCEEDED(hr)) {
         hr = MFGetAttributeSize(actualType, MF_MT_FRAME_SIZE, &width_, &height_);
+    }
+    if (SUCCEEDED(hr)) {
         UINT32 actualAspectNumerator = 1, actualAspectDenominator = 1;
         if (SUCCEEDED(hr) && SUCCEEDED(MFGetAttributeRatio(
                 actualType, MF_MT_PIXEL_ASPECT_RATIO,
@@ -200,6 +310,17 @@ HRESULT CaptureDevice::Open(IMFActivate* activation) {
             pixelAspectDenominator_ = actualAspectDenominator;
         }
         if (SUCCEEDED(hr) && (width_ != bestWidth || height_ != bestHeight)) {
+            hr = MF_E_INVALIDMEDIATYPE;
+        }
+
+        UINT32 actualRateNumerator = 0, actualRateDenominator = 0;
+        if (SUCCEEDED(hr)) {
+            hr = MFGetAttributeRatio(actualType, MF_MT_FRAME_RATE,
+                                     &actualRateNumerator, &actualRateDenominator);
+        }
+        if (SUCCEEDED(hr) && actualRateDenominator > 0 &&
+            (static_cast<UINT64>(actualRateNumerator) * bestRateDenominator !=
+             static_cast<UINT64>(bestRateNumerator) * actualRateDenominator)) {
             hr = MF_E_INVALIDMEDIATYPE;
         }
 
@@ -222,21 +343,26 @@ HRESULT CaptureDevice::Open(IMFActivate* activation) {
         return hr;
     }
 
+    availableModes_ = std::move(availableModes);
     selectedFormat_ = FormatName(bestSubtype);
+    colorDescription_ = std::move(selectedColorDescription);
+    selectedSubtype_ = bestSubtype;
+    frameRateNumerator_ = bestRateNumerator;
+    frameRateDenominator_ = bestRateDenominator;
     fpsWindowStart_ = std::chrono::steady_clock::now();
     fpsWindowFrames_ = 0;
     framesPerSecond_.store(0.0, std::memory_order_relaxed);
     return S_OK;
 }
 
-HRESULT CaptureDevice::ReadFrame(bool& frameUpdated) {
+HRESULT CaptureDevice::ReadFrame(IMFSourceReader* reader, bool& frameUpdated) {
     frameUpdated = false;
-    if (!reader_) return MF_E_NOT_INITIALIZED;
+    if (!reader) return MF_E_NOT_INITIALIZED;
 
     DWORD stream = 0, flags = 0;
     LONGLONG timestamp = 0;
     IMFSample* sample = nullptr;
-    HRESULT hr = reader_->ReadSample(
+    HRESULT hr = reader->ReadSample(
         MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &stream, &flags, &timestamp, &sample);
     if (FAILED(hr) || !sample) {
         if (sample) sample->Release();
@@ -325,6 +451,11 @@ void CaptureDevice::Close() {
     stride_ = 0;
     pixelAspectNumerator_ = pixelAspectDenominator_ = 1;
     selectedFormat_.clear();
+    colorDescription_.clear();
+    selectedSubtype_ = GUID{};
+    availableModes_.clear();
+    frameRateNumerator_ = 0;
+    frameRateDenominator_ = 1;
     framesPerSecond_.store(0.0, std::memory_order_relaxed);
     if (reader_) { reader_->Release(); reader_ = nullptr; }
     if (source_) { source_->Shutdown(); source_->Release(); source_ = nullptr; }
