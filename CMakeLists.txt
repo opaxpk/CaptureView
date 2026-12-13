@@ -18,7 +18,7 @@ add_executable(CaptureView WIN32
 
 target_compile_definitions(CaptureView PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(CaptureView PRIVATE
-    mfplat mfreadwrite mfuuid ole32 oleaut32 shlwapi
+    mf mfplat mfreadwrite mfuuid ole32 oleaut32 shlwapi
     d3d11 dxgi d3dcompiler
     comctl32
 )
