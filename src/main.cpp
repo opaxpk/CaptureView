@@ -4,7 +4,10 @@
 #include <windowsx.h>
 #include <mfapi.h>
 #include <atomic>
+#include <iomanip>
 #include <memory>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -15,6 +18,40 @@ Renderer g_renderer;
 std::atomic_bool g_running{true};
 bool g_fullscreen = false;
 WINDOWPLACEMENT g_previousPlacement{sizeof(WINDOWPLACEMENT)};
+
+struct Runtime {
+    bool comInitialized = false;
+    bool mediaFoundationStarted = false;
+
+    ~Runtime() {
+        if (mediaFoundationStarted) MFShutdown();
+        if (comInitialized) CoUninitialize();
+    }
+};
+
+std::wstring DescribeHresult(HRESULT hr) {
+    wchar_t systemMessage[512]{};
+    const DWORD messageLength = FormatMessageW(
+        FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        nullptr, static_cast<DWORD>(hr), 0, systemMessage,
+        ARRAYSIZE(systemMessage), nullptr);
+
+    std::wstring description;
+    if (messageLength) {
+        description.assign(systemMessage, messageLength);
+        while (!description.empty() &&
+               (description.back() == L'\r' || description.back() == L'\n' ||
+                description.back() == L' ')) {
+            description.pop_back();
+        }
+    }
+
+    std::wostringstream result;
+    result << L"HRESULT 0x" << std::uppercase << std::hex << std::setw(8)
+           << std::setfill(L'0') << static_cast<unsigned long>(hr);
+    if (!description.empty()) result << L" (" << description << L")";
+    return result.str();
+}
 
 void ToggleFullscreen(HWND hwnd) {
     const DWORD style = static_cast<DWORD>(GetWindowLongPtr(hwnd, GWL_STYLE));
@@ -64,26 +101,58 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    Runtime runtime;
     HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    HRESULT mf = MFStartup(MF_VERSION);
-    if (FAILED(com) || FAILED(mf)) {
-        MessageBox(nullptr, L"Could not initialize Windows Media Foundation.", L"CaptureView", MB_ICONERROR);
-        if (SUCCEEDED(com)) CoUninitialize();
+    if (FAILED(com)) {
+        const std::wstring message = L"Could not initialize COM.\n" + DescribeHresult(com);
+        MessageBoxW(nullptr, message.c_str(), L"CaptureView", MB_ICONERROR);
         return 1;
     }
+    runtime.comInitialized = true;
+
+    HRESULT mf = MFStartup(MF_VERSION);
+    if (FAILED(mf)) {
+        const std::wstring message =
+            L"Could not initialize Windows Media Foundation.\n" + DescribeHresult(mf);
+        MessageBoxW(nullptr, message.c_str(), L"CaptureView", MB_ICONERROR);
+        return 1;
+    }
+    runtime.mediaFoundationStarted = true;
 
     std::vector<CaptureDeviceInfo> devices;
     HRESULT hr = EnumerateCaptureDevices(devices);
-    if (FAILED(hr) || devices.empty()) {
-        MessageBox(nullptr, L"No video capture device was found. Connect a UVC capture card and restart CaptureView.",
-                   L"CaptureView", MB_ICONWARNING);
-        MFShutdown(); CoUninitialize(); return 1;
+    if (FAILED(hr)) {
+        const std::wstring message =
+            L"Could not enumerate video capture devices.\n" + DescribeHresult(hr);
+        MessageBoxW(nullptr, message.c_str(), L"CaptureView", MB_ICONERROR);
+        return 1;
     }
 
-    hr = g_capture.Open(devices.front().activation);
-    if (FAILED(hr)) {
-        MessageBox(nullptr, L"Could not open the first video capture device.", L"CaptureView", MB_ICONERROR);
-        MFShutdown(); CoUninitialize(); return 1;
+    if (devices.empty()) {
+        MessageBoxW(nullptr,
+            L"No video capture device was found. Connect a UVC capture card and restart CaptureView.",
+            L"CaptureView", MB_ICONWARNING);
+        return 1;
+    }
+
+    HRESULT lastError = E_FAIL;
+    bool opened = false;
+    for (const auto& device : devices) {
+        hr = g_capture.Open(device.activation);
+        if (SUCCEEDED(hr)) {
+            opened = true;
+            break;
+        }
+        lastError = hr;
+    }
+    devices.clear();
+
+    if (!opened) {
+        g_capture.Close();
+        const std::wstring message =
+            L"Could not open any video capture device.\nLast error: " + DescribeHresult(lastError);
+        MessageBoxW(nullptr, message.c_str(), L"CaptureView", MB_ICONERROR);
+        return 1;
     }
 
     WNDCLASSEX wc{sizeof(wc)};
@@ -98,7 +167,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1100, 700,
         nullptr, nullptr, instance, nullptr);
     if (!hwnd) {
-        g_capture.Close(); MFShutdown(); CoUninitialize(); return 1;
+        g_capture.Close();
+        MessageBoxW(nullptr, L"Could not create the CaptureView window.",
+                    L"CaptureView", MB_ICONERROR);
+        return 1;
     }
     ShowWindow(hwnd, show);
 
@@ -118,7 +190,5 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     g_running = false;
     if (captureThread.joinable()) captureThread.join();
     g_capture.Close();
-    MFShutdown();
-    CoUninitialize();
     return 0;
 }

@@ -10,8 +10,9 @@ HRESULT CaptureDevice::Open(IMFActivate* activation) {
 
     HRESULT hr = activation->ActivateObject(IID_PPV_ARGS(&source_));
     IMFAttributes* attributes = nullptr;
-    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&attributes, 1);
+    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&attributes, 2);
     if (SUCCEEDED(hr)) hr = attributes->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, FALSE);
+    if (SUCCEEDED(hr)) hr = attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
     if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromMediaSource(source_, attributes, &reader_);
     if (attributes) attributes->Release();
 

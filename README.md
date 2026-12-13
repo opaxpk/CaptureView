@@ -20,7 +20,7 @@
 | Media Foundation device enumeration | Implemented |
 | Basic video preview | Implemented (CPU bitmap presentation) |
 | Fullscreen toggle (F11) | Implemented |
-| Device selection | First detected camera; selector planned |
+| Device selection | Tries detected cameras in order; selector planned |
 | GPU-accelerated presentation | Planned |
 | Audio monitoring | Planned |
 | Automatic reconnect | Planned |
@@ -57,7 +57,7 @@ Alternatively, open the folder in Visual Studio and let it configure the CMake p
 1. Connect the HDMI capture device to the PC.
 2. Connect the source device to HDMI IN on the capture card.
 3. Launch `CaptureView.exe`.
-4. The first detected Media Foundation video device is opened automatically.
+4. CaptureView tries detected Media Foundation video devices in order and opens the first one it can use.
 5. Press **F11** to toggle fullscreen; press **Esc** to leave fullscreen.
 
 Some consoles and apps use HDCP-protected output. CaptureView cannot bypass HDCP; disable protected playback where permitted or use an unprotected source.
