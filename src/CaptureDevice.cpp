@@ -94,14 +94,6 @@ std::wstring DescribeColorMetadata(IMFMediaType* type) {
 
 CaptureDevice::~CaptureDevice() { Close(); }
 
-HRESULT CaptureDevice::CreateReaderStream(IStream** stream) {
-    if (!stream) return E_POINTER;
-    *stream = nullptr;
-    if (!reader_) return MF_E_NOT_INITIALIZED;
-    return CoMarshalInterThreadInterfaceInStream(
-        IID_IMFSourceReader, reader_, stream);
-}
-
 HRESULT CaptureDevice::Open(IMFActivate* activation, const CaptureMode* requestedMode) {
     Close();
     if (!activation) return E_INVALIDARG;

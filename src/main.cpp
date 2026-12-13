@@ -290,41 +290,27 @@ void StopCaptureThread() {
 }
 
 bool StartCaptureThread(HWND hwnd) {
-    IStream* readerStream = nullptr;
-    HRESULT hr = g_capture.CreateReaderStream(&readerStream);
-    if (FAILED(hr)) {
-        const std::wstring message =
-            L"Could not prepare the video reader for the capture thread.\n" +
-            DescribeHresult(hr);
-        MessageBoxW(hwnd, message.c_str(), L"CaptureView", MB_ICONERROR);
+    IMFSourceReader* reader = g_capture.GetReaderForCapture();
+    if (!reader) {
+        MessageBoxW(hwnd, L"The video reader is not open.",
+                    L"CaptureView", MB_ICONERROR);
         return false;
     }
 
     g_running = true;
     g_frameMessagePending = false;
-    g_captureThread = std::thread([hwnd, readerStream] {
+    g_captureThread = std::thread([hwnd, reader] {
         const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(comResult)) {
-            readerStream->Release();
             PostMessageW(hwnd, kCaptureErrorMessage, 0,
                          static_cast<LPARAM>(static_cast<LONG>(comResult)));
-            return;
-        }
-
-        IMFSourceReader* workerReader = nullptr;
-        HRESULT threadResult = CoGetInterfaceAndReleaseStream(
-            readerStream, IID_PPV_ARGS(&workerReader));
-        if (FAILED(threadResult)) {
-            CoUninitialize();
-            PostMessageW(hwnd, kCaptureErrorMessage, 0,
-                         static_cast<LPARAM>(static_cast<LONG>(threadResult)));
             return;
         }
 
         unsigned int consecutiveErrors = 0;
         while (g_running) {
             bool frameUpdated = false;
-            const HRESULT readResult = g_capture.ReadFrame(workerReader, frameUpdated);
+            const HRESULT readResult = g_capture.ReadFrame(reader, frameUpdated);
             if (FAILED(readResult)) {
                 if (++consecutiveErrors >= 300) {
                     PostMessageW(hwnd, kCaptureErrorMessage, 0,
@@ -343,7 +329,6 @@ bool StartCaptureThread(HWND hwnd) {
                 }
             }
         }
-        workerReader->Release();
         CoUninitialize();
     });
     return true;
@@ -527,7 +512,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     Runtime runtime;
-    HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(com)) {
         const std::wstring message = L"Could not initialize COM.\n" + DescribeHresult(com);
         MessageBoxW(nullptr, message.c_str(), L"CaptureView", MB_ICONERROR);

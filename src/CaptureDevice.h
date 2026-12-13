@@ -31,7 +31,7 @@ public:
     CaptureDevice() = default;
     ~CaptureDevice();
     HRESULT Open(IMFActivate* activation, const CaptureMode* requestedMode = nullptr);
-    HRESULT CreateReaderStream(IStream** stream);
+    IMFSourceReader* GetReaderForCapture() const noexcept { return reader_; }
     HRESULT ReadFrame(IMFSourceReader* reader, bool& frameUpdated);
     void Close();
     std::shared_ptr<const CaptureFrame> GetLatestFrame() const;
